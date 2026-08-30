@@ -13,6 +13,38 @@
   <style>
     body { font-family: 'Plus Jakarta Sans', sans-serif; }
     [x-cloak] { display: none !important; }
+
+    @media (max-width: 1023px) {
+      body {
+        min-height: 100vh;
+      }
+      .sidebar-nav {
+        position: fixed;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        z-index: 60;
+        width: min(82vw, 300px);
+        transform: translateX(-110%);
+        transition: transform 0.25s ease;
+      }
+      .sidebar-nav.is-open {
+        transform: translateX(0);
+      }
+      .mobile-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.55);
+        z-index: 50;
+      }
+      .main-shell {
+        width: 100%;
+      }
+      .mobile-header-bar {
+        display: flex;
+      }
+    }
+
     @media print {
       body * { visibility: hidden; }
       #printableArea, #printableArea * { visibility: visible; }
@@ -31,6 +63,7 @@
     document.addEventListener('alpine:init', () => {
       Alpine.data('appController', () => ({
         modal: null,
+        mobileMenu: false,
         activeBook: {},
         editBookData: {},
         activeStaff: {},
@@ -215,9 +248,10 @@
   </script>
 </head>
 <body class="bg-slate-100 text-slate-800 flex min-h-screen" x-data="appController">
+  <div x-show="mobileMenu" x-transition.opacity @click="mobileMenu = false" class="mobile-backdrop lg:hidden" x-cloak></div>
 
   <!-- Sidebar Navigation -->
-  <aside class="w-64 bg-slate-900 text-slate-300 flex flex-col justify-between hidden lg:flex shrink-0 shadow-2xl no-print">
+  <aside :class="mobileMenu ? 'is-open' : ''" class="sidebar-nav w-64 bg-slate-900 text-slate-300 flex flex-col justify-between shrink-0 shadow-2xl no-print">
     <div>
       <div class="h-20 flex items-center px-6 gap-3 border-b border-slate-800">
         <div class="p-2.5 bg-indigo-600 text-white rounded-2xl shadow-lg shadow-indigo-600/30">
@@ -230,27 +264,27 @@
       </div>
       
       <nav class="p-4 space-y-2 text-sm font-semibold">
-        <a href="/?tab=issue" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'issue' else 'hover:bg-slate-800 hover:text-white' }}">
+        <a href="/?tab=issue" @click="mobileMenu = false" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'issue' else 'hover:bg-slate-800 hover:text-white' }}">
           <i data-lucide="zap" class="w-5 h-5"></i> Issue Books Desk
         </a>
-        <a href="/?tab=register" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'register' else 'hover:bg-slate-800 hover:text-white' }}">
+        <a href="/?tab=register" @click="mobileMenu = false" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'register' else 'hover:bg-slate-800 hover:text-white' }}">
           <i data-lucide="calendar" class="w-5 h-5"></i> Live Active Register
         </a>
-        <a href="/?tab=fines" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-emerald-600 text-white shadow-md' if tab == 'fines' else 'hover:bg-slate-800 hover:text-white' }}">
+        <a href="/?tab=fines" @click="mobileMenu = false" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-emerald-600 text-white shadow-md' if tab == 'fines' else 'hover:bg-slate-800 hover:text-white' }}">
           <i data-lucide="receipt" class="w-5 h-5"></i> Fine Collections
           {% if fine_count > 0 %}<span class="ml-auto bg-emerald-950 text-white text-[10px] font-extrabold px-2.5 py-0.5 rounded-full">{{ fine_count }}</span>{% endif %}
         </a>
-        <a href="/?tab=defaulters" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-rose-600 text-white shadow-md' if tab == 'defaulters' else 'hover:bg-slate-800 hover:text-white' }}">
+        <a href="/?tab=defaulters" @click="mobileMenu = false" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-rose-600 text-white shadow-md' if tab == 'defaulters' else 'hover:bg-slate-800 hover:text-white' }}">
           <i data-lucide="shield-alert" class="w-5 h-5"></i> Lost & Not Returned
           {% if lost_count > 0 %}<span class="ml-auto bg-rose-950 text-white text-[10px] font-extrabold px-2.5 py-0.5 rounded-full">{{ lost_count }}</span>{% endif %}
         </a>
-        <a href="/?tab=overview" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'overview' else 'hover:bg-slate-800 hover:text-white' }}">
+        <a href="/?tab=overview" @click="mobileMenu = false" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'overview' else 'hover:bg-slate-800 hover:text-white' }}">
           <i data-lucide="layout-grid" class="w-5 h-5"></i> Dashboard & Logs
         </a>
-        <a href="/?tab=books" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'books' else 'hover:bg-slate-800 hover:text-white' }}">
+        <a href="/?tab=books" @click="mobileMenu = false" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'books' else 'hover:bg-slate-800 hover:text-white' }}">
           <i data-lucide="library" class="w-5 h-5"></i> Books Inventory
         </a>
-        <a href="/?tab=members" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'members' else 'hover:bg-slate-800 hover:text-white' }}">
+        <a href="/?tab=members" @click="mobileMenu = false" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'members' else 'hover:bg-slate-800 hover:text-white' }}">
           <i data-lucide="users" class="w-5 h-5"></i> Students (Class 1-10)
         </a>
       </nav>
@@ -273,15 +307,20 @@
   </aside>
 
   <!-- Main Content Area -->
-  <main class="flex-1 flex flex-col min-w-0 overflow-y-auto">
-    <header class="h-20 bg-white border-b border-slate-200 flex items-center justify-between px-8 sticky top-0 z-20 shadow-sm no-print">
-      <div>
-        <h1 class="text-xl font-extrabold capitalize text-slate-900">
-          {{ 'Issue Multiple Books Desk' if tab == 'issue' else 'Live Register (1 Row per Student)' if tab == 'register' else 'Fine Collection Ledger' if tab == 'fines' else 'Lost & Still Not Returned Records' if tab == 'defaulters' else 'Student Directory' if tab == 'members' else tab ~ ' Management' }}
-        </h1>
-        <p class="text-xs text-slate-500 font-medium">{{ today }}</p>
-      </div>
+  <main class="main-shell flex-1 flex flex-col min-w-0 overflow-y-auto">
+    <header class="h-20 bg-white border-b border-slate-200 flex items-center justify-between px-4 sm:px-6 lg:px-8 sticky top-0 z-20 shadow-sm no-print">
       <div class="flex items-center gap-3">
+        <button type="button" @click="mobileMenu = !mobileMenu" class="lg:hidden p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 shadow-sm">
+          <i data-lucide="menu" class="w-5 h-5"></i>
+        </button>
+        <div>
+          <h1 class="text-lg sm:text-xl font-extrabold capitalize text-slate-900 leading-tight">
+            {{ 'Issue Multiple Books Desk' if tab == 'issue' else 'Live Register (1 Row per Student)' if tab == 'register' else 'Fine Collection Ledger' if tab == 'fines' else 'Lost & Still Not Returned Records' if tab == 'defaulters' else 'Student Directory' if tab == 'members' else tab ~ ' Management' }}
+          </h1>
+          <p class="text-xs text-slate-500 font-medium">{{ today }}</p>
+        </div>
+      </div>
+      <div class="hidden sm:flex items-center gap-3">
         {% if session.get('role') == 'ADMIN' %}
         <button @click="modal = 'ADD_STAFF'" class="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold rounded-2xl flex items-center gap-2 shadow-sm transition">
           <i data-lucide="user-plus" class="w-4 h-4"></i> Add Staff / Teacher
@@ -293,8 +332,17 @@
       </div>
     </header>
 
+    <div class="sm:hidden px-4 pt-4 no-print">
+      <div class="flex gap-2">
+        {% if session.get('role') == 'ADMIN' %}
+        <button @click="modal = 'ADD_STAFF'" class="flex-1 px-4 py-2.5 bg-slate-900 text-white text-xs font-bold rounded-xl">Add Staff</button>
+        {% endif %}
+        <button @click="modal = 'ADD_BOOK'" class="flex-1 px-4 py-2.5 bg-indigo-600 text-white text-xs font-bold rounded-xl">Add Book</button>
+      </div>
+    </div>
+
     <!-- Flash Alerts -->
-    <div class="px-8 mt-5 no-print">
+    <div class="px-4 sm:px-6 lg:px-8 mt-5 no-print">
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
           {% for category, message in messages %}
@@ -309,7 +357,7 @@
 
     <!-- Overdue Notification Hub -->
     {% if overdue_alerts and overdue_alerts|length > 0 %}
-    <div class="px-8 mb-4 no-print">
+    <div class="px-4 sm:px-6 lg:px-8 mb-4 no-print">
       <div class="bg-gradient-to-r from-rose-500 to-rose-600 rounded-2xl p-4 text-white shadow-md flex items-center justify-between">
         <div class="flex items-center gap-3">
           <div class="p-2.5 bg-white/20 rounded-xl">
@@ -329,13 +377,13 @@
     </div>
     {% endif %}
 
-    <div class="px-8 pb-12">
+    <div class="px-4 sm:px-6 lg:px-8 pb-12">
       
       <!-- ======================================================= -->
       <!-- PAGE 1: DEDICATED MULTI-BOOK ISSUE DESK                 -->
       <!-- ======================================================= -->
       {% if tab == 'issue' %}
-      <div class="max-w-4xl mx-auto bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-6" x-data="circulationDesk">
+      <div class="max-w-4xl mx-auto bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 shadow-sm space-y-6" x-data="circulationDesk">
         <div class="border-b border-slate-100 pb-4">
           <h2 class="text-2xl font-extrabold text-slate-900 flex items-center gap-2">
             <i data-lucide="zap" class="w-7 h-7 text-indigo-600 fill-indigo-600"></i> Fast Multiple Book Issue Desk
@@ -480,7 +528,7 @@
       <!-- PAGE 2: LIVE REGISTER                                   -->
       <!-- ======================================================= -->
       {% if tab == 'register' %}
-      <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-8 space-y-6">
+      <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-4 sm:p-6 lg:p-8 space-y-6">
         <div class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-slate-100 pb-5">
           <div>
             <h2 class="text-2xl font-extrabold text-slate-900">Live Active Circulation Register</h2>
@@ -594,7 +642,7 @@
       <!-- ======================================================= -->
       {% if tab == 'fines' %}
       <div class="space-y-6">
-        <div class="bg-emerald-50 border-2 border-emerald-200 rounded-3xl p-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div class="bg-emerald-50 border-2 border-emerald-200 rounded-3xl p-4 sm:p-6 lg:p-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div class="flex items-center gap-4">
             <div class="p-3 bg-emerald-600 text-white rounded-2xl shadow-md">
               <i data-lucide="receipt" class="w-8 h-8"></i>
@@ -678,7 +726,7 @@
       <!-- ======================================================= -->
       {% if tab == 'defaulters' %}
       <div class="space-y-6">
-        <div class="bg-rose-50 border-2 border-rose-200 rounded-3xl p-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div class="bg-rose-50 border-2 border-rose-200 rounded-3xl p-4 sm:p-6 lg:p-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div class="flex items-center gap-4">
             <div class="p-3 bg-rose-600 text-white rounded-2xl shadow-md">
               <i data-lucide="shield-alert" class="w-8 h-8"></i>
@@ -705,7 +753,7 @@
           </div>
         </div>
 
-        <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div class="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <form method="GET" action="/" class="flex items-center gap-3 w-full sm:w-auto">
             <input type="hidden" name="tab" value="defaulters">
             <label class="text-xs font-extrabold uppercase text-slate-500">Filter Revenue by Month:</label>
@@ -803,7 +851,7 @@
       <!-- TAB 4: OVERVIEW DASHBOARD & SYSTEM ACTIVITY LOGS        -->
       <!-- ======================================================= -->
       {% if tab == 'overview' %}
-      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 mb-8">
+      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-6 mb-8">
         <div class="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-5">
           <div class="p-4 bg-indigo-50 text-indigo-600 rounded-2xl"><i data-lucide="book-copy" class="w-6 h-6"></i></div>
           <div>
@@ -872,7 +920,7 @@
 
       <!-- System Activity Logs (Admin Principal Only) -->
       {% if session.get('role') == 'ADMIN' %}
-      <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-7">
+      <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-4 sm:p-6 lg:p-7">
         <div class="flex items-center justify-between mb-4">
           <h2 class="font-extrabold text-slate-900 text-lg flex items-center gap-2">
             <i data-lucide="shield-check" class="w-5 h-5 text-indigo-600"></i> Admin Audit Trail & Session Activity
@@ -917,7 +965,7 @@
       <!-- ========================================== -->
       {% if tab == 'books' %}
       <div class="space-y-4">
-        <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+        <div class="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4">
           <form method="GET" action="/" class="flex gap-2">
             <input type="hidden" name="tab" value="books">
             <input type="hidden" name="cat" value="{{ selected_cat }}">
@@ -1101,7 +1149,7 @@
         {% endfor %}
 
         <!-- Staff Tab -->
-        <div x-show="currentClassTab === 'STAFF'" class="bg-white rounded-3xl border border-slate-200 shadow-sm p-7 space-y-4" x-cloak>
+        <div x-show="currentClassTab === 'STAFF'" class="bg-white rounded-3xl border border-slate-200 shadow-sm p-4 sm:p-6 lg:p-7 space-y-4" x-cloak>
           <div class="flex items-center justify-between border-b border-slate-100 pb-4">
             <div>
               <h2 class="text-xl font-extrabold text-slate-900">Staff & Faculty Directory</h2>
