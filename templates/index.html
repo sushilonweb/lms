@@ -1,0 +1,1736 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ settings.get('school_name', 'ScholarLMS Pro') }}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Plus Jakarta Sans', sans-serif; }
+    [x-cloak] { display: none !important; }
+    @media print {
+      body * { visibility: hidden; }
+      #printableArea, #printableArea * { visibility: visible; }
+      #printableArea { position: absolute; left: 0; top: 0; width: 100%; }
+      #printableBill, #printableBill * { visibility: visible; }
+      #printableBill { position: absolute; left: 0; top: 0; width: 100%; }
+      .no-print { display: none !important; }
+    }
+  </style>
+
+  <script>
+    window.ACTIVE_STUDENTS = {{ active_students_json | safe }};
+    window.AVAILABLE_BOOKS = {{ available_books_json | safe }};
+    window.CONSOLIDATED_BORROWERS = {{ consolidated_borrowers | tojson | safe }};
+
+    document.addEventListener('alpine:init', () => {
+      Alpine.data('appController', () => ({
+        modal: null,
+        activeBook: {},
+        editBookData: {},
+        activeStaff: {},
+        editStaffData: {},
+        activeStudentContact: {},
+        activeDeleteStudent: {},
+        activeLostLoan: {},
+        activeStudentLoanDetails: { books: [] },
+        fineTxn: { id: '', title: '', student: '', class_grade: '', section: '', roll_no: '', fine_amount: 0, fine_notes: '' },
+        printBillData: null,
+        consolidatedBorrowers: window.CONSOLIDATED_BORROWERS || [],
+        barcodeTitle: '',
+        barcodeVal: '',
+        showLabel(title, val) {
+          this.barcodeTitle = title;
+          this.barcodeVal = val;
+          this.modal = 'BARCODE';
+          this.$nextTick(() => {
+            JsBarcode('#barcodeTarget', val, { format: 'CODE128', width: 2, height: 50, displayValue: true });
+            const qrElem = document.getElementById('qrTarget');
+            if (qrElem) {
+              qrElem.innerHTML = '';
+              new QRCode(qrElem, { text: val, width: 80, height: 80 });
+            }
+          });
+        },
+        openQuickIssue(book) {
+          this.activeBook = book;
+          this.modal = 'QUICK_ISSUE';
+        },
+        openEditBook(book) {
+          this.editBookData = Object.assign({}, book);
+          this.modal = 'EDIT_BOOK';
+        },
+        openEditStaff(staff) {
+          this.editStaffData = Object.assign({}, staff);
+          this.modal = 'EDIT_STAFF';
+        },
+        openChangeStaffPw(staff) {
+          this.activeStaff = staff;
+          this.modal = 'CHANGE_STAFF_PW';
+        },
+        openEditContact(student) {
+          this.activeStudentContact = student;
+          this.modal = 'EDIT_CONTACT';
+        },
+        openDeleteStudent(student) {
+          this.activeDeleteStudent = student;
+          this.modal = 'DELETE_STUDENT';
+        },
+        openMarkLostModal(loan) {
+          this.activeLostLoan = loan;
+          this.modal = 'MARK_LOST_MODAL';
+        },
+        openStudentLoanDetailsById(userId) {
+          const found = this.consolidatedBorrowers.find(b => b.user_id == userId);
+          this.activeStudentLoanDetails = found || { books: [] };
+          this.modal = 'STUDENT_LOAN_DETAILS';
+          this.$nextTick(() => {
+            if (window.lucide) lucide.createIcons();
+          });
+        },
+        openReturnWithFineModal(bk, borrowerObj) {
+          this.fineTxn = { 
+            id: bk.txn_id, 
+            title: bk.title, 
+            student: borrowerObj.borrower_name,
+            class_grade: borrowerObj.class_grade,
+            section: borrowerObj.section,
+            roll_no: borrowerObj.roll_no,
+            fine_amount: bk.fine_amount || 0, 
+            fine_notes: '' 
+          };
+          this.modal = 'RETURN_FINE_MODAL';
+        },
+        viewFineBill(f) {
+          this.printBillData = f;
+          this.modal = 'VIEW_BILL_MODAL';
+          this.$nextTick(() => {
+            if (window.lucide) lucide.createIcons();
+          });
+        }
+      }));
+
+      // High-Visibility Multi-Book Issue Component
+      Alpine.data('circulationDesk', () => ({
+        students: window.ACTIVE_STUDENTS || [],
+        books: window.AVAILABLE_BOOKS || [],
+        studentSearch: '',
+        studentName: '',
+        studentEmail: '',
+        studentClass: 'Class 10',
+        studentSection: 'A',
+        studentRoll: '',
+        bookSearch: '',
+        selectedBooksList: [],
+        
+        get filteredStudents() {
+          if (!this.studentSearch.trim()) return [];
+          const q = this.studentSearch.toLowerCase();
+          return this.students.filter(s => 
+            s.name.toLowerCase().includes(q) || 
+            s.roll_no.includes(q) ||
+            s.class_grade.toLowerCase().includes(q)
+          ).slice(0, 5);
+        },
+
+        get groupedBooks() {
+          const map = new Map();
+          for (const b of this.books) {
+            if (!map.has(b.title)) {
+              map.set(b.title, {
+                copy_id: b.copy_id,
+                barcode: b.barcode,
+                title: b.title,
+                shelf_rack: b.shelf_rack,
+                author_name: b.author_name,
+                category_name: b.category_name,
+                available_count: 1
+              });
+            } else {
+              map.get(b.title).available_count += 1;
+            }
+          }
+          const list = Array.from(map.values());
+          if (!this.bookSearch.trim()) return list.slice(0, 8);
+          const q = this.bookSearch.toLowerCase();
+          return list.filter(b => 
+            b.title.toLowerCase().includes(q) || 
+            b.barcode.toLowerCase().includes(q) || 
+            b.author_name.toLowerCase().includes(q)
+          ).slice(0, 10);
+        },
+
+        addBookToBasket(bk) {
+          if (!this.selectedBooksList.some(item => item.copy_id === bk.copy_id)) {
+            this.selectedBooksList.push(bk);
+          }
+        },
+
+        removeBookFromBasket(index) {
+          this.selectedBooksList.splice(index, 1);
+        },
+
+        get copyIdsString() {
+          return this.selectedBooksList.map(b => b.copy_id).join(',');
+        },
+
+        fillStudent(st) {
+          this.studentName = st.name;
+          this.studentEmail = st.email || '';
+          this.studentClass = st.class_grade;
+          this.studentSection = st.section;
+          this.studentRoll = st.roll_no;
+          this.studentSearch = '';
+        }
+      }));
+
+      Alpine.data('quickModalDesk', () => ({
+        students: window.ACTIVE_STUDENTS || [],
+        studentSearch: '',
+        studentName: '',
+        studentEmail: '',
+        studentClass: 'Class 10',
+        studentSection: 'A',
+        studentRoll: '',
+        get filteredStudents() {
+          if (!this.studentSearch.trim()) return [];
+          const q = this.studentSearch.toLowerCase();
+          return this.students.filter(s => s.name.toLowerCase().includes(q) || s.roll_no.includes(q)).slice(0, 5);
+        },
+        fillStudent(st) {
+          this.studentName = st.name;
+          this.studentEmail = st.email || '';
+          this.studentClass = st.class_grade;
+          this.studentSection = st.section;
+          this.studentRoll = st.roll_no;
+          this.studentSearch = '';
+        }
+      }));
+    });
+  </script>
+</head>
+<body class="bg-slate-100 text-slate-800 flex min-h-screen" x-data="appController">
+
+  <!-- Sidebar Navigation -->
+  <aside class="w-64 bg-slate-900 text-slate-300 flex flex-col justify-between hidden lg:flex shrink-0 shadow-2xl no-print">
+    <div>
+      <div class="h-20 flex items-center px-6 gap-3 border-b border-slate-800">
+        <div class="p-2.5 bg-indigo-600 text-white rounded-2xl shadow-lg shadow-indigo-600/30">
+          <i data-lucide="book-marked" class="w-6 h-6"></i>
+        </div>
+        <div>
+          <span class="font-extrabold text-white text-base tracking-wide block">ScholarLMS</span>
+          <span class="text-xs text-indigo-400 font-semibold uppercase">{{ session.get('role') }} Portal</span>
+        </div>
+      </div>
+      
+      <nav class="p-4 space-y-2 text-sm font-semibold">
+        <a href="/?tab=issue" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'issue' else 'hover:bg-slate-800 hover:text-white' }}">
+          <i data-lucide="zap" class="w-5 h-5"></i> Issue Books Desk
+        </a>
+        <a href="/?tab=register" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'register' else 'hover:bg-slate-800 hover:text-white' }}">
+          <i data-lucide="calendar" class="w-5 h-5"></i> Live Active Register
+        </a>
+        <a href="/?tab=fines" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-emerald-600 text-white shadow-md' if tab == 'fines' else 'hover:bg-slate-800 hover:text-white' }}">
+          <i data-lucide="receipt" class="w-5 h-5"></i> Fine Collections
+          {% if fine_count > 0 %}<span class="ml-auto bg-emerald-950 text-white text-[10px] font-extrabold px-2.5 py-0.5 rounded-full">{{ fine_count }}</span>{% endif %}
+        </a>
+        <a href="/?tab=defaulters" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-rose-600 text-white shadow-md' if tab == 'defaulters' else 'hover:bg-slate-800 hover:text-white' }}">
+          <i data-lucide="shield-alert" class="w-5 h-5"></i> Lost & Not Returned
+          {% if lost_count > 0 %}<span class="ml-auto bg-rose-950 text-white text-[10px] font-extrabold px-2.5 py-0.5 rounded-full">{{ lost_count }}</span>{% endif %}
+        </a>
+        <a href="/?tab=overview" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'overview' else 'hover:bg-slate-800 hover:text-white' }}">
+          <i data-lucide="layout-grid" class="w-5 h-5"></i> Dashboard & Logs
+        </a>
+        <a href="/?tab=books" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'books' else 'hover:bg-slate-800 hover:text-white' }}">
+          <i data-lucide="library" class="w-5 h-5"></i> Books Inventory
+        </a>
+        <a href="/?tab=members" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl transition {{ 'bg-indigo-600 text-white shadow-md' if tab == 'members' else 'hover:bg-slate-800 hover:text-white' }}">
+          <i data-lucide="users" class="w-5 h-5"></i> Students (Class 1-10)
+        </a>
+      </nav>
+    </div>
+
+    <div class="p-5 border-t border-slate-800 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-full bg-slate-800 flex items-center justify-center font-bold text-indigo-400 border border-slate-700">
+          {{ session.get('full_name', 'U')[0] }}
+        </div>
+        <div class="text-xs">
+          <div class="font-bold text-white truncate w-24">{{ session.get('full_name') }}</div>
+          <span class="text-slate-400">{{ session.get('role') }}</span>
+        </div>
+      </div>
+      <a href="/logout" class="p-2 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-xl transition" title="Sign Out">
+        <i data-lucide="log-out" class="w-5 h-5"></i>
+      </a>
+    </div>
+  </aside>
+
+  <!-- Main Content Area -->
+  <main class="flex-1 flex flex-col min-w-0 overflow-y-auto">
+    <header class="h-20 bg-white border-b border-slate-200 flex items-center justify-between px-8 sticky top-0 z-20 shadow-sm no-print">
+      <div>
+        <h1 class="text-xl font-extrabold capitalize text-slate-900">
+          {{ 'Issue Multiple Books Desk' if tab == 'issue' else 'Live Register (1 Row per Student)' if tab == 'register' else 'Fine Collection Ledger' if tab == 'fines' else 'Lost & Still Not Returned Records' if tab == 'defaulters' else 'Student Directory' if tab == 'members' else tab ~ ' Management' }}
+        </h1>
+        <p class="text-xs text-slate-500 font-medium">{{ today }}</p>
+      </div>
+      <div class="flex items-center gap-3">
+        {% if session.get('role') == 'ADMIN' %}
+        <button @click="modal = 'ADD_STAFF'" class="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold rounded-2xl flex items-center gap-2 shadow-sm transition">
+          <i data-lucide="user-plus" class="w-4 h-4"></i> Add Staff / Teacher
+        </button>
+        {% endif %}
+        <button @click="modal = 'ADD_BOOK'" class="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-2xl flex items-center gap-2 shadow-md shadow-indigo-600/20 transition">
+          <i data-lucide="plus" class="w-4 h-4"></i> Add Book
+        </button>
+      </div>
+    </header>
+
+    <!-- Flash Alerts -->
+    <div class="px-8 mt-5 no-print">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          {% for category, message in messages %}
+            <div class="p-4 mb-3 text-sm font-bold rounded-2xl flex items-center gap-3 shadow-sm {{ 'bg-emerald-50 text-emerald-900 border border-emerald-200' if category == 'success' else 'bg-rose-50 text-rose-900 border border-rose-200' }}">
+              <i data-lucide="{{ 'check-circle' if category == 'success' else 'alert-triangle' }}" class="w-5 h-5 {{ 'text-emerald-600' if category == 'success' else 'text-rose-600' }}"></i>
+              <span>{{ message }}</span>
+            </div>
+          {% endfor %}
+        {% endif %}
+      {% endwith %}
+    </div>
+
+    <!-- Overdue Notification Hub -->
+    {% if overdue_alerts and overdue_alerts|length > 0 %}
+    <div class="px-8 mb-4 no-print">
+      <div class="bg-gradient-to-r from-rose-500 to-rose-600 rounded-2xl p-4 text-white shadow-md flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <div class="p-2.5 bg-white/20 rounded-xl">
+            <i data-lucide="bell-ring" class="w-6 h-6 text-white animate-bounce"></i>
+          </div>
+          <div>
+            <h3 class="font-extrabold text-sm tracking-wide">{{ overdue_alerts|length }} Overdue Book Alert(s)</h3>
+            <p class="text-xs text-rose-100">Students with unreturned books past due date.</p>
+          </div>
+        </div>
+        <form action="/notifications/clear-all" method="POST">
+          <button type="submit" class="px-4 py-2 bg-white/20 hover:bg-white/30 text-white font-bold text-xs rounded-xl backdrop-blur-sm transition">
+            Dismiss All ✕
+          </button>
+        </form>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="px-8 pb-12">
+      
+      <!-- ======================================================= -->
+      <!-- PAGE 1: DEDICATED MULTI-BOOK ISSUE DESK                 -->
+      <!-- ======================================================= -->
+      {% if tab == 'issue' %}
+      <div class="max-w-4xl mx-auto bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-6" x-data="circulationDesk">
+        <div class="border-b border-slate-100 pb-4">
+          <h2 class="text-2xl font-extrabold text-slate-900 flex items-center gap-2">
+            <i data-lucide="zap" class="w-7 h-7 text-indigo-600 fill-indigo-600"></i> Fast Multiple Book Issue Desk
+          </h2>
+          <p class="text-sm text-slate-400 mt-1">Select a student and choose one or multiple books to issue in a single transaction.</p>
+        </div>
+        
+        <form action="/circulation/issue" method="POST" class="space-y-6">
+          <input type="hidden" name="copy_ids" :value="copyIdsString">
+
+          <div class="bg-slate-50 border-2 border-slate-200 p-6 rounded-2xl space-y-4">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-extrabold uppercase tracking-wider text-slate-700">Step 1 • Student Details & Gmail</span>
+              <span class="text-xs font-bold text-indigo-600">Search to Auto-fill</span>
+            </div>
+
+            <div class="relative">
+              <i data-lucide="search" class="w-5 h-5 text-slate-400 absolute left-4 top-3.5"></i>
+              <input type="text" x-model="studentSearch" placeholder="Search existing student name or roll..." 
+                     class="w-full pl-12 pr-4 py-3 bg-white border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500 font-medium">
+              
+              <div x-show="filteredStudents.length > 0" class="absolute left-0 right-0 top-14 bg-white border border-slate-200 rounded-2xl shadow-xl z-30 divide-y divide-slate-100 overflow-hidden" x-cloak>
+                <template x-for="st in filteredStudents" :key="st.user_id">
+                  <div @click="fillStudent(st)" class="p-3.5 hover:bg-indigo-50 cursor-pointer flex items-center justify-between text-sm transition">
+                    <div>
+                      <span class="font-bold text-slate-900" x-text="st.name"></span>
+                      <span class="text-slate-500 font-normal" x-text="' (' + st.class_grade + '-' + st.section + ' Roll ' + st.roll_no + ')'"></span>
+                    </div>
+                    <span class="text-xs font-bold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-lg">Auto Fill ↵</span>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Student Full Name</label>
+                <input type="text" name="student_name" x-model="studentName" required placeholder="e.g. Aarav Sharma" 
+                       class="w-full px-4 py-3 bg-white border-2 border-slate-200 rounded-xl text-sm font-bold outline-none focus:border-indigo-600">
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Student / Parent Gmail</label>
+                <input type="email" name="student_email" x-model="studentEmail" placeholder="student@gmail.com" 
+                       class="w-full px-4 py-3 bg-white border-2 border-slate-200 rounded-xl text-sm font-medium outline-none focus:border-indigo-600">
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Class</label>
+                <select name="class_grade" x-model="studentClass" required class="w-full px-3 py-3 bg-white border-2 border-slate-200 rounded-xl text-sm font-bold outline-none focus:border-indigo-600">
+                  {% for cl in class_list %}
+                  <option value="{{ cl }}">{{ cl }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Section</label>
+                <input type="text" name="section" x-model="studentSection" required placeholder="A" 
+                         class="w-full px-3 py-3 bg-white border-2 border-slate-200 rounded-xl text-sm font-bold uppercase text-center outline-none focus:border-indigo-600">
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Roll No</label>
+                <input type="text" name="roll_no" x-model="studentRoll" required placeholder="1" 
+                         class="w-full px-3 py-3 bg-white border-2 border-slate-200 rounded-xl text-sm font-bold text-center outline-none focus:border-indigo-600">
+              </div>
+            </div>
+          </div>
+
+          <div class="bg-slate-50 border-2 border-slate-200 p-6 rounded-2xl space-y-4">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-extrabold uppercase tracking-wider text-slate-700">Step 2 • Select Multiple Books</span>
+              <span class="text-xs font-bold text-indigo-600" x-text="selectedBooksList.length + ' Book(s) in Basket'"></span>
+            </div>
+
+            <div x-show="selectedBooksList.length > 0" class="p-4 bg-indigo-50/70 border-2 border-indigo-200 rounded-2xl space-y-2">
+              <span class="text-xs font-bold uppercase text-indigo-900 block mb-1">Selected Checkout Basket:</span>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <template x-for="(b, idx) in selectedBooksList" :key="b.copy_id">
+                  <div class="p-2.5 bg-white border border-indigo-100 rounded-xl flex items-center justify-between shadow-sm text-xs">
+                    <div>
+                      <span class="font-extrabold text-slate-900 block" x-text="b.title"></span>
+                      <span class="font-mono text-[11px] text-slate-400" x-text="b.barcode + ' • ' + (b.category_name || '')"></span>
+                    </div>
+                    <button type="button" @click="removeBookFromBasket(idx)" class="text-rose-600 font-bold px-2 py-1 hover:bg-rose-50 rounded-lg">
+                      ✕
+                    </button>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <div class="relative">
+              <i data-lucide="book-open" class="w-5 h-5 text-slate-400 absolute left-4 top-3.5"></i>
+              <input type="text" x-model="bookSearch" placeholder="Type book title, barcode to add to basket..." 
+                     class="w-full pl-12 pr-4 py-3 bg-white border border-slate-200 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-indigo-500">
+            </div>
+
+            <div class="border border-slate-200 rounded-xl max-h-56 overflow-y-auto divide-y divide-slate-100 bg-white">
+              <template x-for="bk in groupedBooks" :key="bk.title">
+                <div @click="addBookToBasket(bk)" 
+                     class="p-3.5 hover:bg-indigo-50 cursor-pointer flex items-center justify-between transition">
+                  <div>
+                    <div class="font-extrabold text-slate-900 text-sm" x-text="bk.title"></div>
+                    <div class="text-xs text-slate-500 font-medium" x-text="bk.author_name + ' • ' + (bk.category_name || '') + ' • ' + bk.shelf_rack"></div>
+                  </div>
+                  <button type="button" class="text-xs font-extrabold px-3 py-1.5 rounded-xl bg-indigo-600 text-white shadow-sm">
+                    + Add to Basket
+                  </button>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between bg-slate-50 p-4 rounded-2xl border-2 border-slate-200">
+            <label class="text-xs font-bold text-slate-700 uppercase">Borrow Duration:</label>
+            <div class="flex gap-2">
+              <label class="cursor-pointer">
+                <input type="radio" name="days" value="14" checked class="peer sr-only">
+                <span class="px-4 py-2 rounded-xl text-xs font-extrabold border peer-checked:bg-indigo-600 peer-checked:text-white peer-checked:border-indigo-600 bg-white text-slate-700 transition">14 Days</span>
+              </label>
+              <label class="cursor-pointer">
+                <input type="radio" name="days" value="30" class="peer sr-only">
+                <span class="px-4 py-2 rounded-xl text-xs font-extrabold border peer-checked:bg-indigo-600 peer-checked:text-white peer-checked:border-indigo-600 bg-white text-slate-700 transition">30 Days</span>
+              </label>
+              <label class="cursor-pointer">
+                <input type="radio" name="days" value="7" class="peer sr-only">
+                <span class="px-4 py-2 rounded-xl text-xs font-extrabold border peer-checked:bg-indigo-600 peer-checked:text-white peer-checked:border-indigo-600 bg-white text-slate-700 transition">7 Days</span>
+              </label>
+            </div>
+          </div>
+
+          <button type="submit" :disabled="selectedBooksList.length === 0 || !studentName" 
+                  class="w-full py-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-30 text-white font-extrabold text-lg rounded-2xl shadow-xl shadow-indigo-600/30 transition">
+            <span x-text="selectedBooksList.length > 0 && studentName ? 'Confirm & Issue ' + selectedBooksList.length + ' Book(s) to ' + studentName : 'Add Student & Select Books to Issue'"></span>
+          </button>
+        </form>
+      </div>
+      {% endif %}
+
+      <!-- ======================================================= -->
+      <!-- PAGE 2: LIVE REGISTER                                   -->
+      <!-- ======================================================= -->
+      {% if tab == 'register' %}
+      <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-8 space-y-6">
+        <div class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-slate-100 pb-5">
+          <div>
+            <h2 class="text-2xl font-extrabold text-slate-900">Live Active Circulation Register</h2>
+            <p class="text-xs text-slate-400 mt-0.5">Click on any student name to inspect individual books and return with conditional fines.</p>
+          </div>
+          
+          <div class="flex flex-wrap items-center gap-3 w-full lg:w-auto">
+            <form method="GET" action="/" class="flex flex-wrap gap-2 items-center">
+              <input type="hidden" name="tab" value="register">
+              
+              <div class="flex items-center gap-2 bg-slate-50 border-2 border-slate-200 px-3 py-1.5 rounded-xl">
+                <i data-lucide="calendar" class="w-4 h-4 text-indigo-600"></i>
+                <input type="date" name="filter_date" value="{{ filter_date }}" onchange="this.form.submit()" 
+                       class="bg-transparent text-xs font-bold outline-none text-slate-700">
+              </div>
+
+              <input type="text" name="rq" value="{{ register_search }}" placeholder="Search borrower, book, roll..." 
+                     class="px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none font-medium w-48">
+
+              <button type="submit" class="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold">Filter</button>
+              {% if filter_date or register_search %}
+              <a href="/?tab=register" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold rounded-xl">Reset</a>
+              {% endif %}
+            </form>
+
+            <form action="/circulation/clear-history" method="POST" onsubmit="return confirm('Clear all returned history records?');">
+              <button type="submit" class="px-4 py-2 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-700 font-bold text-xs rounded-xl flex items-center gap-2 transition whitespace-nowrap">
+                <i data-lucide="trash-2" class="w-4 h-4"></i> Clear History
+              </button>
+            </form>
+          </div>
+        </div>
+
+        <div class="p-4 bg-indigo-50 border border-indigo-100 rounded-2xl flex items-center justify-between text-xs text-indigo-950 font-bold">
+          <div class="flex items-center gap-2">
+            <i data-lucide="calendar-check" class="w-4 h-4 text-indigo-600"></i>
+            <span>{{ filter_date or today }}: <strong>{{ date_stat_count }}</strong> Active Book(s) Held by <strong>{{ consolidated_borrowers|length }}</strong> Student(s)</span>
+          </div>
+          <span class="text-indigo-600">{{ consolidated_borrowers|length }} Active Student(s)</span>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead class="bg-slate-50 text-slate-400 uppercase text-xs font-bold">
+              <tr>
+                <th class="p-4">Student / Borrower</th>
+                <th class="p-4">Active Borrowings</th>
+                <th class="p-4">Earliest Due Date</th>
+                <th class="p-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              {% for b in consolidated_borrowers %}
+              <tr class="hover:bg-slate-50/80 transition">
+                <td class="p-4">
+                  <div @click="openStudentLoanDetailsById({{ b.user_id }})" 
+                       class="font-extrabold text-slate-900 text-base cursor-pointer hover:text-indigo-600 flex items-center gap-2 group">
+                    <span>{{ b.borrower_name }}</span>
+                    <i data-lucide="external-link" class="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 transition text-indigo-600"></i>
+                  </div>
+                  <div class="text-xs font-bold text-indigo-600 mt-0.5">
+                    {{ b.class_grade }} (Sec {{ b.section }}) • Roll: {{ b.roll_no }}
+                  </div>
+                  {% if b.borrower_email and not b.borrower_email.endswith('.local') %}
+                  <div class="text-[11px] text-slate-400 font-mono mt-0.5">{{ b.borrower_email }}</div>
+                  {% endif %}
+                </td>
+
+                <td class="p-4">
+                  <button type="button" @click="openStudentLoanDetailsById({{ b.user_id }})" 
+                          class="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-bold text-xs rounded-xl inline-flex items-center gap-2 shadow-sm transition">
+                    <i data-lucide="book-open" class="w-4 h-4 text-indigo-600"></i>
+                    <span>Holding <strong>{{ b.books|length }}</strong> Book(s)</span>
+                    <span class="text-indigo-600 underline font-semibold ml-1">Inspect & Return →</span>
+                  </button>
+                </td>
+
+                <td class="p-4 text-xs">
+                  <div class="font-bold text-sm {{ 'text-rose-600' if b.due_date < today else 'text-slate-800' }}">
+                    {{ b.due_date }}
+                  </div>
+                  <div class="text-slate-400 mt-0.5 font-medium">Issued: {{ b.issue_date }}</div>
+                  {% if b.total_fine > 0 %}
+                  <div class="text-rose-600 font-extrabold mt-0.5">Auto Fine: NPR {{ "%.2f"|format(b.total_fine) }}</div>
+                  {% endif %}
+                </td>
+
+                <td class="p-4 text-right space-x-2 whitespace-nowrap">
+                  <button type="button" @click="openStudentLoanDetailsById({{ b.user_id }})" 
+                          class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-sm transition">
+                    View Details
+                  </button>
+                  <form action="/circulation/return-all-student/{{ b.user_id }}" method="POST" onsubmit="return confirm('Return all {{ b.books|length }} book(s) for {{ b.borrower_name | escape }}?');" class="inline">
+                    <button type="submit" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-sm transition">
+                      ✓ Return All
+                    </button>
+                  </form>
+                </td>
+              </tr>
+              {% else %}
+              <tr><td colspan="4" class="p-8 text-center text-slate-400 font-medium">No active borrowings found.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {% endif %}
+
+      <!-- ======================================================= -->
+      <!-- TAB: FINE COLLECTIONS DETAIL LEDGER                     -->
+      <!-- ======================================================= -->
+      {% if tab == 'fines' %}
+      <div class="space-y-6">
+        <div class="bg-emerald-50 border-2 border-emerald-200 rounded-3xl p-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div class="flex items-center gap-4">
+            <div class="p-3 bg-emerald-600 text-white rounded-2xl shadow-md">
+              <i data-lucide="receipt" class="w-8 h-8"></i>
+            </div>
+            <div>
+              <h2 class="text-xl font-extrabold text-emerald-950">Fine Collection Ledger</h2>
+              <p class="text-sm text-emerald-800">Detailed record of all fines imposed on students during book returns or overdues.</p>
+            </div>
+          </div>
+          
+          <div class="flex flex-wrap items-center gap-2">
+            {% if fine_records|length > 0 %}
+            <form action="/fines/clear-all" method="POST" onsubmit="return confirm('Clear ALL fine collection records?');">
+              <button type="submit" class="px-4 py-2.5 bg-white border border-rose-300 text-rose-700 hover:bg-rose-100 font-bold text-xs rounded-xl shadow-sm transition flex items-center gap-1.5">
+                <i data-lucide="trash-2" class="w-4 h-4"></i> Clear All Fine Records
+              </button>
+            </form>
+            {% endif %}
+            <div class="text-xl font-black text-emerald-950 bg-white px-4 py-2 rounded-xl border border-emerald-200 shadow-sm">
+              {{ fine_records|length }} Transactions
+            </div>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-7 overflow-hidden">
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-sm">
+              <thead class="bg-slate-50 text-slate-400 uppercase text-xs font-bold">
+                <tr>
+                  <th class="p-4">Receipt & Date</th>
+                  <th class="p-4">Student & Class</th>
+                  <th class="p-4">Book Title</th>
+                  <th class="p-4">Fine Amount</th>
+                  <th class="p-4">Compulsory Note / Reason</th>
+                  <th class="p-4">Collected By</th>
+                  <th class="p-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                {% for f in fine_records %}
+                <tr class="hover:bg-slate-50 transition">
+                  <td class="p-4 font-mono text-xs">
+                    <span class="font-bold text-indigo-600 block">{{ f.receipt_no }}</span>
+                    <span class="text-slate-400">{{ f.payment_date }}</span>
+                  </td>
+                  <td class="p-4">
+                    <div class="font-extrabold text-slate-900">{{ f.student_name }}</div>
+                    <div class="text-xs text-indigo-600 font-bold">Class {{ f.class_grade }}-{{ f.section }} • Roll {{ f.roll_no }}</div>
+                  </td>
+                  <td class="p-4 font-bold text-slate-800">{{ f.book_title }}</td>
+                  <td class="p-4 font-extrabold text-emerald-600 text-base">NPR {{ "%.2f"|format(f.amount_paid) }}</td>
+                  <td class="p-4 text-xs italic text-slate-700 max-w-xs">
+                    <div class="bg-slate-50 p-2 rounded-xl border border-slate-200">
+                      "{{ f.notes }}"
+                    </div>
+                  </td>
+                  <td class="p-4 font-bold text-xs text-slate-600">{{ f.collected_by }}</td>
+                  <td class="p-4 text-right whitespace-nowrap space-x-1">
+                    <button type="button" @click='viewFineBill({{ f | tojson | safe }})' class="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-sm transition">
+                      📄 View & Print Bill
+                    </button>
+                    <form action="/fines/delete/{{ f.id }}" method="POST" onsubmit="return confirm('Delete this fine collection record?');" class="inline">
+                      <button type="submit" class="px-3 py-1.5 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 font-bold text-xs rounded-xl transition">
+                        Delete ✕
+                      </button>
+                    </form>
+                  </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="7" class="p-8 text-center text-slate-400 font-medium">No fine collections recorded yet.</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      {% endif %}
+
+      <!-- ======================================================= -->
+      <!-- TAB: LOST BOOKS & MONTHLY REVENUE COLLECTION            -->
+      <!-- ======================================================= -->
+      {% if tab == 'defaulters' %}
+      <div class="space-y-6">
+        <div class="bg-rose-50 border-2 border-rose-200 rounded-3xl p-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div class="flex items-center gap-4">
+            <div class="p-3 bg-rose-600 text-white rounded-2xl shadow-md">
+              <i data-lucide="shield-alert" class="w-8 h-8"></i>
+            </div>
+            <div>
+              <h2 class="text-xl font-extrabold text-rose-950">Lost & Still Not Returned Register</h2>
+              <p class="text-sm text-rose-800">Permanent record of unreturned books. Filter monthly revenue collection below.</p>
+            </div>
+          </div>
+          
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="bg-white px-4 py-2.5 rounded-2xl border border-rose-200 shadow-sm text-right">
+              <span class="text-[10px] font-extrabold text-slate-400 uppercase block">Monthly Revenue Impact</span>
+              <span class="text-lg font-black text-rose-600">NPR {{ "%.2f"|format(total_monthly_revenue) }}</span>
+            </div>
+
+            {% if lost_records|length > 0 %}
+            <form action="/lost-records/clear-resolved" method="POST" onsubmit="return confirm('Clear all restocked/settled records from this list?');">
+              <button type="submit" class="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold text-xs rounded-xl shadow-sm transition flex items-center gap-1.5">
+                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i> Clear Settled
+              </button>
+            </form>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <form method="GET" action="/" class="flex items-center gap-3 w-full sm:w-auto">
+            <input type="hidden" name="tab" value="defaulters">
+            <label class="text-xs font-extrabold uppercase text-slate-500">Filter Revenue by Month:</label>
+            <select name="month" onchange="this.form.submit()" class="px-4 py-2 bg-slate-50 border-2 border-slate-200 rounded-xl font-bold text-xs outline-none text-slate-800">
+              <option value="">All Months (Full Year)</option>
+              <option value="01" {{ 'selected' if selected_month == '01' else '' }}>January</option>
+              <option value="02" {{ 'selected' if selected_month == '02' else '' }}>February</option>
+              <option value="03" {{ 'selected' if selected_month == '03' else '' }}>March</option>
+              <option value="04" {{ 'selected' if selected_month == '04' else '' }}>April</option>
+              <option value="05" {{ 'selected' if selected_month == '05' else '' }}>May</option>
+              <option value="06" {{ 'selected' if selected_month == '06' else '' }}>June</option>
+              <option value="07" {{ 'selected' if selected_month == '07' else '' }}>July</option>
+              <option value="08" {{ 'selected' if selected_month == '08' else '' }}>August</option>
+              <option value="09" {{ 'selected' if selected_month == '09' else '' }}>September</option>
+              <option value="10" {{ 'selected' if selected_month == '10' else '' }}>October</option>
+              <option value="11" {{ 'selected' if selected_month == '11' else '' }}>November</option>
+              <option value="12" {{ 'selected' if selected_month == '12' else '' }}>December</option>
+            </select>
+            {% if selected_month %}
+            <a href="/?tab=defaulters" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold rounded-xl">Reset</a>
+            {% endif %}
+          </form>
+          <span class="text-xs font-bold text-slate-400">Displaying {{ lost_records|length }} record(s)</span>
+        </div>
+
+        <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-7 overflow-hidden">
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-sm">
+              <thead class="bg-slate-50 text-slate-400 uppercase text-xs font-bold">
+                <tr>
+                  <th class="p-4">Student & Class</th>
+                  <th class="p-4">Unreturned Book</th>
+                  <th class="p-4">Barcode / Book Value</th>
+                  <th class="p-4">Admin Notes</th>
+                  <th class="p-4">Date Recorded</th>
+                  <th class="p-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                {% for r in lost_records %}
+                <tr class="hover:bg-rose-50/40 transition">
+                  <td class="p-4">
+                    <div class="font-extrabold text-slate-900 text-base">{{ r.student_name }}</div>
+                    <div class="text-xs font-bold text-rose-600">
+                      {{ r.class_grade }} (Sec {{ r.section }}) • Roll: {{ r.roll_no }}
+                    </div>
+                  </td>
+                  <td class="p-4 font-bold text-slate-900">
+                    {{ r.book_title }}
+                  </td>
+                  <td class="p-4 font-bold text-slate-800">
+                    <div class="font-mono text-xs text-slate-500">{{ r.barcode }}</div>
+                    NPR {{ "%.2f"|format(r.price or 0.0) }}
+                  </td>
+                  <td class="p-4 text-xs font-medium text-slate-700 max-w-xs">
+                    <div class="bg-slate-50 p-2 rounded-xl border border-slate-200 italic">
+                      "{{ r.notes or 'No notes recorded.' }}"
+                    </div>
+                  </td>
+                  <td class="p-4 font-mono text-xs text-slate-500">
+                    {{ r.date_recorded }}
+                  </td>
+                  <td class="p-4 text-right space-x-1.5 whitespace-nowrap">
+                    {% if r.status == 'UNRESOLVED' %}
+                    <form action="/lost-records/restock/{{ r.id }}" method="POST" class="inline">
+                      <button type="submit" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-sm transition">
+                        ✓ Return to Inventory
+                      </button>
+                    </form>
+                    <form action="/lost-records/writeoff/{{ r.id }}" method="POST" onsubmit="return confirm('Subtract this book from total library inventory?');" class="inline">
+                      <button type="submit" class="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition">
+                        Subtract from Total
+                      </button>
+                    </form>
+                    {% endif %}
+                    
+                    <form action="/lost-records/delete/{{ r.id }}" method="POST" onsubmit="return confirm('Delete this record permanently?');" class="inline">
+                      <button type="submit" class="px-3 py-1.5 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 font-bold text-xs rounded-xl transition" title="Delete Record">
+                        ✕ Delete
+                      </button>
+                    </form>
+                  </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6" class="p-8 text-center text-slate-400 font-medium">No lost or unreturned book records found for this month.</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      {% endif %}
+
+      <!-- ======================================================= -->
+      <!-- TAB 4: OVERVIEW DASHBOARD & SYSTEM ACTIVITY LOGS        -->
+      <!-- ======================================================= -->
+      {% if tab == 'overview' %}
+      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 mb-8">
+        <div class="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-5">
+          <div class="p-4 bg-indigo-50 text-indigo-600 rounded-2xl"><i data-lucide="book-copy" class="w-6 h-6"></i></div>
+          <div>
+            <div class="text-xs font-bold text-slate-400 uppercase">Total Inventory</div>
+            <div class="text-2xl font-extrabold text-slate-900 mt-0.5">{{ total_copies }} <span class="text-xs font-normal text-slate-400">({{ total_titles }} titles)</span></div>
+          </div>
+        </div>
+        <div class="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-5">
+          <div class="p-4 bg-emerald-50 text-emerald-600 rounded-2xl"><i data-lucide="check-circle" class="w-6 h-6"></i></div>
+          <div>
+            <div class="text-xs font-bold text-slate-400 uppercase">Available on Shelf</div>
+            <div class="text-2xl font-extrabold text-emerald-600 mt-0.5">{{ available_copies }}</div>
+          </div>
+        </div>
+        <div class="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-5">
+          <div class="p-4 bg-amber-50 text-amber-600 rounded-2xl"><i data-lucide="clock" class="w-6 h-6"></i></div>
+          <div>
+            <div class="text-xs font-bold text-slate-400 uppercase">Active Borrowings</div>
+            <div class="text-2xl font-extrabold text-amber-600 mt-0.5">{{ issued_copies }}</div>
+          </div>
+        </div>
+        <div class="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-5">
+          <div class="p-4 bg-rose-50 text-rose-600 rounded-2xl"><i data-lucide="alert-octagon" class="w-6 h-6"></i></div>
+          <div>
+            <div class="text-xs font-bold text-slate-400 uppercase">Overdue Count</div>
+            <div class="text-2xl font-extrabold text-rose-600 mt-0.5">{{ overdue_count }}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Popular Books -->
+      <div class="mb-8">
+        <h2 class="text-lg font-bold text-slate-900 flex items-center gap-2 mb-4">
+          <i data-lucide="flame" class="w-5 h-5 text-amber-500 fill-amber-500"></i> Most Popular Books
+        </h2>
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
+          {% for b in popular_books %}
+          <div class="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="px-2.5 py-1 text-xs font-bold bg-indigo-50 text-indigo-700 rounded-lg">{{ b.category_name }}</span>
+                <span class="text-xs font-bold text-amber-600">{{ b.borrow_count }} Borrows</span>
+              </div>
+              <h3 class="font-extrabold text-slate-900 text-base line-clamp-2">{{ b.title }}</h3>
+              <p class="text-xs text-slate-500 mt-1">{{ b.author_name }}</p>
+              <div class="mt-3 text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl font-mono">
+                Rack: {{ b.shelf_rack }}
+              </div>
+            </div>
+
+            <div class="mt-4 pt-4 border-t border-slate-100 flex items-center justify-between">
+              <span class="text-xs font-bold {{ 'text-emerald-600' if b.available_copies > 0 else 'text-rose-600' }}">
+                {{ b.available_copies }} Ready
+              </span>
+              {% if b.available_copies > 0 %}
+              <button @click="openQuickIssue({ id: {{ b.id }}, title: '{{ b.title | escape }}', rack: '{{ b.shelf_rack }}' })" 
+                      class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-sm transition">
+                <i data-lucide="zap" class="w-3.5 h-3.5"></i> Quick Issue
+              </button>
+              {% endif %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <!-- System Activity Logs (Admin Principal Only) -->
+      {% if session.get('role') == 'ADMIN' %}
+      <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-7">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="font-extrabold text-slate-900 text-lg flex items-center gap-2">
+            <i data-lucide="shield-check" class="w-5 h-5 text-indigo-600"></i> Admin Audit Trail & Session Activity
+          </h2>
+          <span class="text-xs font-bold text-slate-400">Restricted Principal Stream</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="bg-slate-50 text-slate-400 uppercase font-bold">
+              <tr>
+                <th class="p-3.5">Timestamp</th>
+                <th class="p-3.5">User</th>
+                <th class="p-3.5">Action</th>
+                <th class="p-3.5">Activity Description</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              {% for log in activity_logs %}
+              <tr class="hover:bg-slate-50 transition">
+                <td class="p-3.5 font-mono text-slate-400">{{ log.timestamp }}</td>
+                <td class="p-3.5 font-bold text-slate-800">{{ log.full_name or 'System' }}</td>
+                <td class="p-3.5">
+                  <span class="px-2.5 py-1 rounded-lg font-extrabold {{ 'bg-indigo-100 text-indigo-800' if log.action.startswith('ISSUE') else 'bg-emerald-100 text-emerald-800' if log.action.startswith('RETURN') else 'bg-slate-100 text-slate-700' }}">
+                    {{ log.action }}
+                  </span>
+                </td>
+                <td class="p-3.5 text-slate-600 font-medium">{{ log.details }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="4" class="p-4 text-center text-slate-400">No activity recorded yet.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {% endif %}
+
+      {% endif %}
+
+      <!-- ========================================== -->
+      <!-- TAB 5: BOOKS INVENTORY                     -->
+      <!-- ========================================== -->
+      {% if tab == 'books' %}
+      <div class="space-y-4">
+        <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+          <form method="GET" action="/" class="flex gap-2">
+            <input type="hidden" name="tab" value="books">
+            <input type="hidden" name="cat" value="{{ selected_cat }}">
+            <input type="text" name="q" value="{{ search_q }}" placeholder="Search by Book Title, Author, or Rack Location..." 
+                   class="flex-1 px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl text-sm outline-none focus:ring-2 focus:ring-indigo-500 font-medium">
+            <button type="submit" class="px-6 py-3 bg-slate-900 text-white rounded-2xl text-sm font-bold">Search</button>
+          </form>
+
+          <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-100 items-center">
+            <span class="text-xs font-bold text-slate-400 mr-1 uppercase">Filter Category:</span>
+            <a href="/?tab=books&q={{ search_q }}" 
+               class="px-4 py-1.5 rounded-xl text-xs font-extrabold transition {{ 'bg-indigo-600 text-white shadow-sm' if not selected_cat else 'bg-slate-100 hover:bg-slate-200 text-slate-700' }}">
+              All Categories
+            </a>
+            {% for c in categories %}
+            <a href="/?tab=books&cat={{ c.name }}&q={{ search_q }}" 
+               class="px-4 py-1.5 rounded-xl text-xs font-extrabold transition {{ 'bg-indigo-600 text-white shadow-sm' if selected_cat == c.name else 'bg-slate-100 hover:bg-slate-200 text-slate-700' }}">
+              {{ c.name }}
+            </a>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead class="bg-slate-50 text-slate-400 uppercase text-xs font-bold">
+              <tr>
+                <th class="p-4">Book Title & Details</th>
+                <th class="p-4">Category</th>
+                <th class="p-4">Location</th>
+                <th class="p-4">Price</th>
+                <th class="p-4">Availability</th>
+                <th class="p-4 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              {% for b in books %}
+              <tr class="hover:bg-slate-50/70 transition">
+                <td class="p-4">
+                  <div class="font-extrabold text-slate-900 text-base">{{ b.title }}</div>
+                  <div class="text-xs text-slate-500">{{ b.author_name }}</div>
+                </td>
+                <td class="p-4">
+                  <span class="px-2.5 py-1 bg-indigo-50 text-indigo-700 font-bold text-xs rounded-lg">{{ b.category_name }}</span>
+                </td>
+                <td class="p-4">
+                  <span class="px-3 py-1 bg-slate-100 rounded-xl text-xs font-mono font-bold text-slate-700">{{ b.shelf_rack }}</span>
+                </td>
+                <td class="p-4 font-bold text-slate-900">
+                  NPR {{ "%.2f"|format(b.price or 0.0) }}
+                </td>
+                <td class="p-4">
+                  <span class="font-extrabold {{ 'text-emerald-600' if b.available_copies > 0 else 'text-rose-600' }}">
+                    {{ b.available_copies }} of {{ b.total_copies }} Available
+                  </span>
+                </td>
+                <td class="p-4 text-right space-x-1 whitespace-nowrap">
+                  {% if b.available_copies > 0 %}
+                  <button @click="openQuickIssue({ id: {{ b.id }}, title: '{{ b.title | escape }}', rack: '{{ b.shelf_rack }}' })" 
+                          class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm">
+                    Issue
+                  </button>
+                  {% endif %}
+                  <button @click="openEditBook({ id: {{ b.id }}, title: '{{ b.title | escape }}', author: '{{ b.author_name | escape }}', category: '{{ b.category_name | escape }}', shelf_rack: '{{ b.shelf_rack | escape }}', price: {{ b.price or 0.0 }}, total_copies: {{ b.total_copies }} })" 
+                          class="p-2 text-amber-600 hover:bg-amber-50 rounded-lg transition" title="Edit Book Details & Quantity">
+                    <i data-lucide="edit-3" class="w-4 h-4"></i>
+                  </button>
+                  <button @click="showLabel('{{ b.title | escape }}', '{{ b.isbn }}')" class="p-2 text-indigo-600 hover:bg-indigo-50 rounded-lg">
+                    <i data-lucide="qr-code" class="w-4 h-4"></i>
+                  </button>
+                  <form action="/books/delete/{{ b.id }}" method="POST" onsubmit="return confirm('Delete this book?');" class="inline">
+                    <button type="submit" class="p-2 text-rose-500 hover:bg-rose-50 rounded-lg">
+                      <i data-lucide="trash-2" class="w-4 h-4"></i>
+                    </button>
+                  </form>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {% endif %}
+
+      <!-- ======================================================= -->
+      <!-- TAB 6: STUDENT DIRECTORY                                -->
+      <!-- ======================================================= -->
+      {% if tab == 'members' %}
+      <div class="space-y-6" x-data="{ currentClassTab: 'Class 10' }">
+        
+        <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+          <form method="GET" action="/" class="flex gap-2">
+            <input type="hidden" name="tab" value="members">
+            <input type="text" name="uq" value="{{ user_search }}" placeholder="Search student name, roll, or Gmail..." 
+                   class="flex-1 px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl text-sm outline-none font-medium">
+            <button type="submit" class="px-6 py-3 bg-slate-900 text-white rounded-2xl text-sm font-bold">Search</button>
+          </form>
+
+          <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+            {% for cl in class_list %}
+            <button @click="currentClassTab = '{{ cl }}'" 
+                    :class="currentClassTab === '{{ cl }}' ? 'bg-indigo-600 text-white shadow-md' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'"
+                    class="px-4 py-2 rounded-xl text-xs font-extrabold transition">
+              {{ cl }} ({{ grouped_students[cl]|length }})
+            </button>
+            {% endfor %}
+            <button @click="currentClassTab = 'STAFF'" 
+                    :class="currentClassTab === 'STAFF' ? 'bg-slate-900 text-white shadow-md' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'"
+                    class="px-4 py-2 rounded-xl text-xs font-extrabold transition ml-auto">
+              Staff Directory ({{ staff_members|length }})
+            </button>
+          </div>
+        </div>
+
+        {% for cl in class_list %}
+        <div x-show="currentClassTab === '{{ cl }}'" class="bg-white rounded-3xl border border-slate-200 shadow-sm p-7 space-y-4" x-cloak>
+          <div class="flex items-center justify-between border-b border-slate-100 pb-4">
+            <div>
+              <h2 class="text-xl font-extrabold text-slate-900">{{ cl }} Student Roster</h2>
+              <p class="text-xs text-slate-400">Total Enrolled: {{ grouped_students[cl]|length }} student(s)</p>
+            </div>
+
+            {% if grouped_students[cl]|length > 0 %}
+            <form action="/users/clear-class" method="POST" onsubmit="return confirm('Delete ALL students in {{ cl }}? Unreturned books will be safely archived to Lost Records.');">
+              <input type="hidden" name="class_grade" value="{{ cl }}">
+              <button type="submit" class="px-4 py-2 bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs rounded-xl flex items-center gap-1.5 transition">
+                <i data-lucide="trash" class="w-4 h-4"></i> Clear All {{ cl }} Students
+              </button>
+            </form>
+            {% endif %}
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-sm">
+              <thead class="bg-slate-50 text-slate-400 uppercase text-xs font-bold">
+                <tr>
+                  <th class="p-3.5">Roll No</th>
+                  <th class="p-3.5">Student Full Name</th>
+                  <th class="p-3.5">Section</th>
+                  <th class="p-3.5">Registered Gmail</th>
+                  <th class="p-3.5">Active Loans</th>
+                  <th class="p-3.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                {% for st in grouped_students[cl] %}
+                <tr class="hover:bg-slate-50 transition">
+                  <td class="p-3.5 font-mono font-bold text-slate-900 text-base">{{ st.roll_no }}</td>
+                  <td class="p-3.5 font-extrabold text-slate-900">{{ st.full_name }}</td>
+                  <td class="p-3.5 font-bold text-indigo-600">{{ st.section }}</td>
+                  <td class="p-3.5">
+                    {% if st.email and not st.email.endswith('.local') %}
+                    <span class="font-mono text-xs text-slate-700 bg-slate-100 px-2 py-1 rounded-md">{{ st.email }}</span>
+                    {% else %}
+                    <span class="text-xs text-slate-400 italic">No Gmail set</span>
+                    {% endif %}
+                  </td>
+                  <td class="p-3.5 font-bold text-slate-600">
+                    <span class="{{ 'text-amber-600 font-extrabold' if st.active_borrows > 0 else 'text-slate-500' }}">
+                      {{ st.active_borrows }} borrowed
+                    </span>
+                  </td>
+                  <td class="p-3.5 text-right space-x-1.5 whitespace-nowrap">
+                    <button @click="openEditContact({ id: {{ st.user_id }}, name: '{{ st.full_name | escape }}', email: '{{ st.email if st.email and not st.email.endswith('.local') else '' }}', phone: '{{ st.phone or '' }}' })" 
+                            class="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs rounded-xl transition">
+                      ✏️ Edit Gmail
+                    </button>
+                    <button @click="openDeleteStudent({ id: {{ st.user_id }}, name: '{{ st.full_name | escape }}', borrows: {{ st.active_borrows }}, class: '{{ st.class_grade }}', sec: '{{ st.section }}', roll: '{{ st.roll_no }}' })" 
+                            class="px-3 py-1.5 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 font-bold text-xs rounded-xl transition">
+                      Delete ✕
+                    </button>
+                  </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6" class="p-8 text-center text-slate-400 font-medium">No students enrolled in {{ cl }}.</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {% endfor %}
+
+        <!-- Staff Tab -->
+        <div x-show="currentClassTab === 'STAFF'" class="bg-white rounded-3xl border border-slate-200 shadow-sm p-7 space-y-4" x-cloak>
+          <div class="flex items-center justify-between border-b border-slate-100 pb-4">
+            <div>
+              <h2 class="text-xl font-extrabold text-slate-900">Staff & Faculty Directory</h2>
+              <p class="text-xs text-slate-400">Authorized personnel & librarian accounts.</p>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-sm">
+              <thead class="bg-slate-50 text-slate-400 uppercase text-xs font-bold">
+                <tr>
+                  <th class="p-3.5">Name</th>
+                  <th class="p-3.5">Role</th>
+                  <th class="p-3.5">Username</th>
+                  <th class="p-3.5">Compulsory Gmail</th>
+                  <th class="p-3.5 text-right">Admin Actions</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                {% for u in staff_members %}
+                <tr class="hover:bg-slate-50 transition">
+                  <td class="p-3.5 font-extrabold text-slate-900">{{ u.full_name }}</td>
+                  <td class="p-3.5"><span class="px-2.5 py-1 bg-indigo-50 text-indigo-700 rounded-lg font-bold text-xs">{{ u.role }}</span></td>
+                  <td class="p-3.5 font-mono text-xs text-slate-800">@{{ u.username }}</td>
+                  <td class="p-3.5 font-mono text-xs text-indigo-700 font-semibold">{{ u.email }}</td>
+                  <td class="p-3.5 text-right space-x-2 whitespace-nowrap">
+                    {% if session.get('role') == 'ADMIN' %}
+                    <button @click="openEditStaff({ id: {{ u.id }}, full_name: '{{ u.full_name | escape }}', username: '{{ u.username | escape }}', email: '{{ u.email | escape }}', role: '{{ u.role }}' })" 
+                            class="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition">
+                      ✏️ Edit Details
+                    </button>
+                    <button @click="openChangeStaffPw({ id: {{ u.id }}, name: '{{ u.full_name | escape }}', username: '{{ u.username | escape }}' })" 
+                            class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-xs rounded-xl transition">
+                      🔑 Reset Password
+                    </button>
+                    {% endif %}
+                    
+                    {% if u.id != session.get('user_id') and session.get('role') == 'ADMIN' %}
+                    <form action="/users/delete/{{ u.id }}" method="POST" onsubmit="return confirm('Remove user: {{ u.full_name | escape }}?');" class="inline">
+                      <button type="submit" class="px-3 py-1.5 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 font-bold text-xs rounded-xl transition">
+                        Remove
+                      </button>
+                    </form>
+                    {% endif %}
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+      </div>
+      {% endif %}
+
+    </div>
+  </main>
+
+  <!-- ========================================================================= -->
+  <!-- MODAL: STUDENT ACTIVE LOANS DETAILS                                       -->
+  <!-- ========================================================================= -->
+  <div x-show="modal === 'STUDENT_LOAN_DETAILS'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-2xl w-full p-8 shadow-2xl space-y-6">
+      <div class="flex items-start justify-between border-b border-slate-100 pb-4">
+        <div>
+          <span class="text-xs font-extrabold text-indigo-600 uppercase tracking-wider block">Student Loan Inspector</span>
+          <h3 class="font-extrabold text-slate-900 text-xl" x-text="activeStudentLoanDetails.borrower_name"></h3>
+          <p class="text-xs text-slate-500 mt-0.5" x-text="activeStudentLoanDetails.class_grade + ' (Section ' + activeStudentLoanDetails.section + ') • Roll No: ' + activeStudentLoanDetails.roll_no"></p>
+        </div>
+        <button @click="modal = null" class="text-slate-400 hover:text-slate-600 font-bold text-lg p-1">✕</button>
+      </div>
+
+      <div class="space-y-3 max-h-80 overflow-y-auto pr-1">
+        <template x-for="(bk, index) in activeStudentLoanDetails.books" :key="bk.txn_id">
+          <div class="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+            <div class="space-y-0.5">
+              <span class="font-extrabold text-slate-900 text-sm block" x-text="bk.title"></span>
+              <div class="text-xs text-slate-500 font-mono" x-text="'Barcode: ' + bk.barcode + ' • Rack: ' + bk.shelf_rack"></div>
+              <div class="text-xs font-bold" :class="new Date(bk.due_date) < new Date('{{ today }}') ? 'text-rose-600' : 'text-slate-700'" x-text="'Due Date: ' + bk.due_date"></div>
+            </div>
+
+            <div class="flex items-center gap-1.5 self-end sm:self-auto">
+              <form :action="'/circulation/renew/' + bk.txn_id" method="POST" class="inline">
+                <button type="submit" class="px-3 py-1.5 bg-white hover:bg-slate-200 border text-slate-700 font-bold text-xs rounded-xl shadow-sm transition">
+                  +7d Renew
+                </button>
+              </form>
+              <button type="button" @click="openReturnWithFineModal(bk, activeStudentLoanDetails)" 
+                      class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-sm transition">
+                Return Book
+              </button>
+              <button type="button" @click="openMarkLostModal({ id: bk.txn_id, title: bk.title, student: activeStudentLoanDetails.borrower_name })" 
+                      class="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs rounded-xl transition">
+                Lost ✕
+              </button>
+            </div>
+          </div>
+        </template>
+      </div>
+
+      <div class="pt-4 border-t border-slate-100 flex items-center justify-between">
+        <button type="button" @click="modal = null" class="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition">
+          Close Inspector
+        </button>
+
+        <form :action="'/circulation/return-all-student/' + activeStudentLoanDetails.user_id" method="POST" onsubmit="return confirm('Return all books for this student?');" class="inline">
+          <button type="submit" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-md transition">
+            ✓ Return All (<span x-text="activeStudentLoanDetails.books ? activeStudentLoanDetails.books.length : 0"></span> Books)
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================= -->
+  <!-- MODAL: RETURN BOOK WITH CONDITIONAL FINE & NOTE   -->
+  <!-- ================================================= -->
+  <div x-show="modal === 'RETURN_FINE_MODAL'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-md w-full p-7 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="font-extrabold text-slate-900 text-lg">Return Book & Fine Imposition</h3>
+          <p class="text-xs text-indigo-600 font-bold" x-text="fineTxn.title + ' (' + fineTxn.student + ')'"></p>
+        </div>
+        <button @click="modal = null" class="text-slate-400 font-bold">✕</button>
+      </div>
+
+      <form :action="'/circulation/return/' + fineTxn.id" method="POST" class="space-y-4 text-sm">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Fine Amount to Impose (NPR)</label>
+          <input type="number" step="0.1" min="0" name="fine_amount" x-model="fineTxn.fine_amount" placeholder="0.0" 
+                 class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-extrabold text-emerald-700 bg-emerald-50/50">
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Compulsory Note / Reason <span class="text-rose-600" x-show="fineTxn.fine_amount > 0">*required if fine > 0</span></label>
+          <textarea name="fine_notes" rows="3" x-model="fineTxn.fine_notes" :required="fineTxn.fine_amount > 0" placeholder="e.g. 5 days overdue charge, minor spine damage, late penalty..." 
+                    class="w-full px-4 py-3 bg-slate-50 border-2 border-slate-200 rounded-xl text-xs outline-none focus:bg-white focus:border-indigo-600 font-medium"></textarea>
+        </div>
+
+        <button type="submit" class="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-2xl shadow-lg transition">
+          Confirm Return & Record Fine
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================================================= -->
+  <!-- MODAL: VIEW & PRINT FINE COLLECTION BILL PDF      -->
+  <!-- ================================================= -->
+  <div x-show="modal === 'VIEW_BILL_MODAL'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-lg w-full p-8 shadow-2xl space-y-6">
+      
+      <div id="printableBill" class="p-6 bg-white border-2 border-slate-200 rounded-2xl space-y-4 text-sm">
+        <div class="text-center border-b pb-4">
+          <h2 class="font-black text-xl text-slate-900">{{ settings.get('school_name', 'Gyanodya school kawasoti') }}</h2>
+          <p class="text-xs text-slate-500 uppercase tracking-widest font-extrabold mt-0.5">Library Fine Collection Bill & Receipt</p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div><strong class="text-slate-400">Receipt No:</strong> <span class="font-mono font-bold text-slate-900" x-text="printBillData ? printBillData.receipt_no : ''"></span></div>
+          <div class="text-right"><strong class="text-slate-400">Date:</strong> <span class="font-mono text-slate-900" x-text="printBillData ? printBillData.payment_date : ''"></span></div>
+        </div>
+
+        <div class="bg-slate-50 p-4 rounded-xl space-y-1.5 text-xs">
+          <div><strong class="text-slate-400 uppercase text-[10px] block">Student Name:</strong> <span class="font-extrabold text-slate-900 text-base" x-text="printBillData ? printBillData.student_name : ''"></span></div>
+          <div><strong class="text-slate-400 uppercase text-[10px] block">Class, Section & Roll No:</strong> <span class="font-bold text-indigo-600" x-text="printBillData ? 'Class ' + printBillData.class_grade + '-' + printBillData.section + ' • Roll ' + printBillData.roll_no : ''"></span></div>
+          <div><strong class="text-slate-400 uppercase text-[10px] block">Book Title:</strong> <span class="font-bold text-slate-800" x-text="printBillData ? printBillData.book_title : ''"></span></div>
+        </div>
+
+        <div>
+          <strong class="text-xs text-slate-400 uppercase block mb-1">Reason / Notes for Fine:</strong>
+          <div class="p-3 bg-slate-50 border rounded-xl italic text-xs text-slate-700" x-text="printBillData ? printBillData.notes : ''"></div>
+        </div>
+
+        <div class="flex items-center justify-between pt-4 border-t font-extrabold text-base">
+          <span>Total Fine Collected:</span>
+          <span class="text-emerald-600" x-text="printBillData ? 'NPR ' + parseFloat(printBillData.amount_paid).toFixed(2) : ''"></span>
+        </div>
+
+        <div class="text-right pt-8 text-xs text-slate-400 font-bold">
+          Authorized Signature: ______________________
+        </div>
+      </div>
+
+      <div class="flex gap-3 no-print pt-2">
+        <button type="button" @click="modal = null" class="flex-1 py-3 bg-slate-100 text-slate-700 font-bold rounded-xl text-xs">Close</button>
+        <button type="button" onclick="window.print()" class="flex-1 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-xl text-xs shadow-md">🖨️ Print / Save as PDF</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================= -->
+  <!-- MODAL: ADMIN EDIT STAFF LOGIN DETAILS             -->
+  <!-- ================================================= -->
+  <div x-show="modal === 'EDIT_STAFF'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-md w-full p-7 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="font-extrabold text-slate-900 text-lg">Edit Staff Login Details</h3>
+          <p class="text-xs text-slate-400">Principal Administrative Control</p>
+        </div>
+        <button @click="modal = null" class="text-slate-400 font-bold">✕</button>
+      </div>
+
+      <form :action="'/users/edit-staff/' + editStaffData.id" method="POST" class="space-y-4 text-sm">
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Full Name</label>
+          <input type="text" name="full_name" x-model="editStaffData.full_name" required class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-bold">
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Login Username</label>
+          <input type="text" name="username" x-model="editStaffData.username" required class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-bold">
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Compulsory Gmail Address</label>
+          <input type="email" name="email" x-model="editStaffData.email" required class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-semibold text-slate-900 focus:border-indigo-600">
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Assigned Role</label>
+          <select name="role" x-model="editStaffData.role" class="w-full px-4 py-2.5 border-2 rounded-xl bg-white font-bold text-sm">
+            <option value="LIBRARIAN">Librarian</option>
+            <option value="ADMIN">System Administrator (Principal)</option>
+            <option value="TEACHER">Teacher</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Set New Password (Leave blank to keep current)</label>
+          <input type="text" name="new_password" placeholder="Enter new password to overwrite..." class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-mono">
+        </div>
+
+        <button type="submit" class="w-full py-3.5 bg-slate-900 hover:bg-slate-800 text-white font-extrabold rounded-2xl shadow-md transition">
+          Update Login Credentials
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================================================= -->
+  <!-- MODAL: EDIT STUDENT CONTACT & GMAIL               -->
+  <!-- ================================================= -->
+  <div x-show="modal === 'EDIT_CONTACT'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-md w-full p-7 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="font-extrabold text-slate-900 text-lg">Update Student Contact</h3>
+          <p class="text-xs text-indigo-600 font-bold" x-text="activeStudentContact.name"></p>
+        </div>
+        <button @click="modal = null" class="text-slate-400 font-bold">✕</button>
+      </div>
+
+      <form :action="'/users/update-email/' + activeStudentContact.id" method="POST" class="space-y-4 text-sm">
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Gmail / Email Address</label>
+          <input type="email" name="email" x-model="activeStudentContact.email" placeholder="e.g. student@gmail.com" 
+                 class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-semibold text-slate-900 focus:border-indigo-600">
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Phone Number (Optional)</label>
+          <input type="text" name="phone" x-model="activeStudentContact.phone" placeholder="98XXXXXXXX" 
+                 class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-medium">
+        </div>
+
+        <button type="submit" class="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-2xl shadow-md transition">
+          Save Contact Details
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================================================= -->
+  <!-- MODAL: EDIT BOOK DETAILS & QUANTITY               -->
+  <!-- ================================================= -->
+  <div x-show="modal === 'EDIT_BOOK'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-lg w-full p-7 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <h3 class="font-extrabold text-slate-900 text-lg">Edit Book Details & Quantity</h3>
+        <button @click="modal = null" class="text-slate-400 font-bold">✕</button>
+      </div>
+
+      <form :action="'/books/edit/' + editBookData.id" method="POST" class="space-y-4 text-sm">
+        <div>
+          <label class="block text-slate-700 font-bold mb-1">Book Title</label>
+          <input type="text" name="title" x-model="editBookData.title" required class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-bold">
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-700 font-bold mb-1">Author Name</label>
+            <input type="text" name="author" x-model="editBookData.author" required class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-medium">
+          </div>
+          <div>
+            <label class="block text-slate-700 font-bold mb-1">Category</label>
+            <input type="text" name="category" x-model="editBookData.category" required class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-medium">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-3">
+          <div>
+            <label class="block text-slate-700 font-bold mb-1">Shelf / Rack</label>
+            <input type="text" name="shelf_rack" x-model="editBookData.shelf_rack" required class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-medium">
+          </div>
+          <div>
+            <label class="block text-slate-700 font-bold mb-1">Price (NPR)</label>
+            <input type="number" step="0.1" name="price" x-model="editBookData.price" class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-medium">
+          </div>
+          <div>
+            <label class="block text-slate-700 font-bold mb-1">Total Copies</label>
+            <input type="number" name="total_copies" x-model="editBookData.total_copies" min="1" required class="w-full px-4 py-2.5 border-2 border-indigo-600 rounded-xl outline-none font-extrabold text-indigo-950 bg-indigo-50/50">
+          </div>
+        </div>
+
+        <button type="submit" class="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-2xl shadow-md transition">
+          Update Book & Adjust Inventory
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================================================= -->
+  <!-- MODAL: DELETE STUDENT WITH CUSTOM NOTES           -->
+  <!-- ================================================= -->
+  <div x-show="modal === 'DELETE_STUDENT'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-md w-full p-7 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="font-extrabold text-slate-900 text-lg">Delete Student Profile</h3>
+          <p class="text-xs text-slate-500 font-bold" x-text="activeDeleteStudent.name + ' (' + activeDeleteStudent.class + '-' + activeDeleteStudent.sec + ' Roll ' + activeDeleteStudent.roll + ')'"></p>
+        </div>
+        <button @click="modal = null" class="text-slate-400 font-bold">✕</button>
+      </div>
+
+      <form :action="'/users/delete-student/' + activeDeleteStudent.id" method="POST" class="space-y-4 text-sm">
+        <template x-if="activeDeleteStudent.borrows > 0">
+          <div class="p-3.5 bg-rose-50 border-2 border-rose-200 rounded-2xl text-xs space-y-1">
+            <span class="font-extrabold text-rose-900 flex items-center gap-1.5">
+              <i data-lucide="alert-triangle" class="w-4 h-4 text-rose-600"></i> Student holds unreturned book(s)!
+            </span>
+            <p class="text-rose-800 leading-relaxed">
+              Unreturned books will automatically be marked as <strong class="underline">LOST</strong> and moved to the Lost Register.
+            </p>
+          </div>
+        </template>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Reason / Notes (Optional)</label>
+          <textarea name="notes" rows="3" placeholder="e.g. Student left school without returning book, guardian contacted, replacement pending..." 
+                    class="w-full px-4 py-3 bg-slate-50 border-2 border-slate-200 rounded-xl text-xs outline-none focus:bg-white focus:border-indigo-600 font-medium"></textarea>
+        </div>
+
+        <button type="submit" class="w-full py-3.5 bg-rose-600 hover:bg-rose-700 text-white font-extrabold rounded-2xl shadow-lg shadow-rose-600/30 transition">
+          Confirm Deletion
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================================================= -->
+  <!-- MODAL: MARK BOOK LOST WITH NOTES                  -->
+  <!-- ================================================= -->
+  <div x-show="modal === 'MARK_LOST_MODAL'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-md w-full p-7 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="font-extrabold text-slate-900 text-lg">Mark Book as Lost</h3>
+          <p class="text-xs text-rose-600 font-bold" x-text="activeLostLoan.title + ' (Issued to ' + activeLostLoan.student + ')'"></p>
+        </div>
+        <button @click="modal = null" class="text-slate-400 font-bold">✕</button>
+      </div>
+
+      <form :action="'/circulation/mark-lost/' + activeLostLoan.id" method="POST" class="space-y-4 text-sm">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Reason / Notes</label>
+          <textarea name="notes" rows="3" placeholder="e.g. Student reported book lost, student unreachable, fine pending..." 
+                    class="w-full px-4 py-3 bg-slate-50 border-2 border-slate-200 rounded-xl text-xs outline-none focus:bg-white focus:border-indigo-600 font-medium"></textarea>
+        </div>
+
+        <button type="submit" class="w-full py-3.5 bg-rose-600 hover:bg-rose-700 text-white font-extrabold rounded-2xl shadow-lg shadow-rose-600/30 transition">
+          Confirm Lost & Move to Archive
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================================================= -->
+  <!-- MODAL: ADD STAFF (COMPULSORY GMAIL ADDRESS)       -->
+  <!-- ================================================= -->
+  <div x-show="modal === 'ADD_STAFF'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak
+       x-data="{ userRole: 'LIBRARIAN' }">
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-md w-full p-7 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="font-extrabold text-slate-900 text-lg">Create Staff Account</h3>
+          <p class="text-xs text-slate-400">Gmail is strictly required for recovery & verification.</p>
+        </div>
+        <button @click="modal = null" class="text-slate-400 font-bold">✕</button>
+      </div>
+
+      <form action="/users/add-staff" method="POST" class="space-y-4 text-sm">
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Role</label>
+          <select name="role" x-model="userRole" class="w-full px-4 py-2.5 bg-white border-2 border-slate-200 rounded-xl font-bold text-sm">
+            <option value="LIBRARIAN">Librarian</option>
+            <option value="ADMIN">System Administrator (Principal)</option>
+            <option value="TEACHER">Teacher</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Full Name</label>
+          <input type="text" name="full_name" required placeholder="e.g. Ramesh Karki" 
+                 class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-bold">
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Login Username</label>
+          <input type="text" name="username" required placeholder="e.g. ramesh_karki" 
+                 class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-bold">
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Compulsory Gmail Address</label>
+          <input type="email" name="email" required placeholder="staff@gmail.com" class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-semibold text-slate-900 focus:border-indigo-600">
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Phone</label>
+            <input type="text" name="phone" placeholder="98XXXXXXXX" class="w-full px-4 py-2 border-2 rounded-xl outline-none">
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Password</label>
+            <input type="text" name="password" value="Password123" required class="w-full px-4 py-2 border-2 rounded-xl outline-none font-mono font-bold">
+          </div>
+        </div>
+
+        <template x-if="userRole === 'TEACHER'">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Department</label>
+            <input type="text" name="department" placeholder="e.g. Science / Mathematics" class="w-full px-4 py-2 border-2 rounded-xl outline-none">
+          </div>
+        </template>
+
+        <button type="submit" class="w-full py-3.5 bg-slate-900 hover:bg-slate-800 text-white font-extrabold rounded-2xl shadow-md transition">
+          Create Staff Account
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================================================= -->
+  <!-- MODAL: ADMIN CHANGE STAFF PASSWORD                -->
+  <!-- ================================================= -->
+  <div x-show="modal === 'CHANGE_STAFF_PW'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-sm w-full p-7 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="font-extrabold text-slate-900 text-lg">Reset Password</h3>
+          <p class="text-xs text-indigo-600 font-bold" x-text="activeStaff.name + ' (@' + activeStaff.username + ')'"></p>
+        </div>
+        <button @click="modal = null" class="text-slate-400 font-bold">✕</button>
+      </div>
+
+      <form :action="'/users/update-password/' + activeStaff.id" method="POST" class="space-y-4 text-sm">
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Enter New Password</label>
+          <input type="text" name="new_password" required placeholder="Type new password..." 
+                 class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-mono font-bold text-slate-900">
+        </div>
+
+        <button type="submit" class="w-full py-3 bg-amber-500 hover:bg-amber-600 text-white font-extrabold rounded-2xl shadow-md transition">
+          Save New Password
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================================================= -->
+  <!-- MODAL: 1-CLICK QUICK ISSUE                        -->
+  <!-- ================================================= -->
+  <div x-show="modal === 'QUICK_ISSUE'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak
+       x-data="quickModalDesk">
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-lg w-full p-7 shadow-2xl space-y-5">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="font-extrabold text-slate-900 text-lg">Quick Issue Book</h3>
+          <p class="text-xs text-indigo-600 font-bold truncate max-w-[280px]" x-text="activeBook.title"></p>
+        </div>
+        <button @click="modal = null" class="text-slate-400 font-bold text-lg">✕</button>
+      </div>
+
+      <form action="/circulation/quick-issue" method="POST" class="space-y-4 text-sm">
+        <input type="hidden" name="book_id" :value="activeBook.id">
+
+        <div>
+          <input type="text" x-model="studentSearch" placeholder="🔍 Search student name/roll to autofill..." 
+                 class="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none font-medium">
+          <div x-show="filteredStudents.length > 0" class="border rounded-xl mt-1 divide-y bg-white shadow-lg overflow-hidden">
+            <template x-for="st in filteredStudents" :key="st.user_id">
+              <div @click="fillStudent(st)" class="p-2 hover:bg-indigo-50 cursor-pointer text-xs flex justify-between">
+                <span class="font-bold text-slate-800" x-text="st.name + ' (' + st.class_grade + '-' + st.section + ' Roll ' + st.roll_no + ')'"></span>
+                <span class="text-indigo-600 font-bold">Pick</span>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Student Full Name</label>
+            <input type="text" name="student_name" x-model="studentName" required placeholder="e.g. Aarav Sharma" 
+                   class="w-full px-4 py-2.5 bg-white border-2 border-slate-200 rounded-xl font-bold text-sm outline-none focus:border-indigo-600">
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Gmail (Optional)</label>
+            <input type="email" name="student_email" x-model="studentEmail" placeholder="student@gmail.com" 
+                   class="w-full px-4 py-2.5 bg-white border-2 border-slate-200 rounded-xl text-sm font-medium outline-none focus:border-indigo-600">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Class</label>
+            <select name="class_grade" x-model="studentClass" required class="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl font-bold text-sm bg-white">
+              {% for cl in class_list %}
+              <option value="{{ cl }}">{{ cl }}</option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Section</label>
+            <input type="text" name="section" x-model="studentSection" required placeholder="A" 
+                   class="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl font-bold text-sm uppercase text-center outline-none">
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Roll No</label>
+            <input type="text" name="roll_no" x-model="studentRoll" required placeholder="1" 
+                   class="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl font-bold text-sm text-center outline-none">
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Loan Days</label>
+          <select name="days" class="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl font-bold text-sm bg-white">
+            <option value="14">14 Days (Standard)</option>
+            <option value="30">30 Days</option>
+            <option value="7">7 Days</option>
+          </select>
+        </div>
+
+        <button type="submit" :disabled="!studentName" 
+                class="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm rounded-2xl shadow-lg transition">
+          Confirm Issue
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- MODAL: ADD BOOK                            -->
+  <!-- ========================================== -->
+  <div x-show="modal === 'ADD_BOOK'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-lg w-full p-7 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <h3 class="font-extrabold text-slate-900 text-lg">Catalog New Book</h3>
+        <button @click="modal = null" class="text-slate-400 font-bold">✕</button>
+      </div>
+
+      <form action="/books/add" method="POST" class="space-y-4 text-sm">
+        <div>
+          <label class="block text-slate-700 font-bold mb-1">Book Title</label>
+          <input type="text" name="title" required placeholder="e.g. Python Crash Course" class="w-full px-4 py-2.5 border-2 rounded-xl outline-none focus:border-indigo-600 font-medium">
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-700 font-bold mb-1">Author Name</label>
+            <input type="text" name="author" required placeholder="e.g. Eric Matthes" class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-medium">
+          </div>
+          <div>
+            <label class="block text-slate-700 font-bold mb-1">Category</label>
+            <input type="text" name="category" required placeholder="e.g. Computer Science" class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-medium">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-3">
+          <div>
+            <label class="block text-slate-700 font-bold mb-1">Shelf / Rack</label>
+            <input type="text" name="shelf_rack" required placeholder="e.g. Rack A-01" class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-medium">
+          </div>
+          <div>
+            <label class="block text-slate-700 font-bold mb-1">Price (NPR)</label>
+            <input type="number" step="0.1" name="price" placeholder="500.0" class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-medium">
+          </div>
+          <div>
+            <label class="block text-slate-700 font-bold mb-1">Initial Copies</label>
+            <input type="number" name="copies_count" min="1" value="1" required class="w-full px-4 py-2.5 border-2 rounded-xl outline-none font-medium">
+          </div>
+        </div>
+
+        <button type="submit" class="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-2xl shadow-md transition">
+          Save to Inventory
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Barcode Modal -->
+  <div x-show="modal === 'BARCODE'" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" x-cloak>
+    <div @click.away="modal = null" class="bg-white rounded-3xl max-w-sm w-full p-6 text-center shadow-2xl">
+      <div id="printableArea">
+        <h4 class="font-extrabold text-slate-900 text-sm mb-2" x-text="barcodeTitle"></h4>
+        <div class="flex justify-center my-2"><svg id="barcodeTarget"></svg></div>
+        <div class="flex justify-center my-2" id="qrTarget"></div>
+      </div>
+      <div class="flex gap-2 mt-4 pt-4 border-t">
+        <button type="button" @click="modal = null" class="flex-1 py-2 bg-slate-100 text-slate-700 font-bold rounded-xl text-xs">Close</button>
+        <button type="button" onclick="window.print()" class="flex-1 py-2 bg-indigo-600 text-white font-bold rounded-xl text-xs">Print</button>
+      </div>
+    </div>
+  </div>
+
+  <script>lucide.createIcons();</script>
+</body>
+</html>
